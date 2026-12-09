@@ -70,7 +70,9 @@ class Locker
     /**
      * Whether the patch definitions in the lock match the given patches.
      *
-     * Only the package, description and URL of each patch are compared. The sha256 and depth values are populated by
+     * Only the package, description, URL and provenance of each patch are compared (a patch that moves from the root
+     * package to a dependency has to be noticed, as local patch files are looked for in different places). The sha256
+     * and depth values are populated by
      * downloading the patch, which is not possible before dependencies are installed, so they cannot be part of the
      * comparison (and are the reason that isFresh() cannot be used here).
      *
@@ -93,14 +95,18 @@ class Locker
     }
 
     /**
-     * Returns a sorted list of the definitions (package, description and URL) of every patch in a collection.
+     * Returns a sorted list of the definitions (package, description, URL and provenance) of every patch in a
+     * collection.
      */
     protected static function getDefinitions(PatchCollection $patchCollection): array
     {
         $definitions = [];
         foreach ($patchCollection->getPatchedPackages() as $package) {
             foreach ($patchCollection->getPatchesForPackage($package) as $patch) {
-                $definitions[] = implode("\n", [$package, $patch->description, $patch->url]);
+                $definitions[] = implode(
+                    "\n",
+                    [$package, $patch->description, $patch->url, $patch->extra['provenance'] ?? '']
+                );
             }
         }
         sort($definitions);

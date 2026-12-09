@@ -51,8 +51,11 @@ class LockerTest extends Unit
     protected function createCollection(array $definitions): PatchCollection
     {
         $collection = new PatchCollection();
-        foreach ($definitions as [$package, $description, $url]) {
-            $collection->addPatch($this->createPatch($package, $description, $url));
+        foreach ($definitions as $definition) {
+            [$package, $description, $url] = $definition;
+            $patch = $this->createPatch($package, $description, $url);
+            $patch->extra['provenance'] = $definition[3] ?? 'root';
+            $collection->addPatch($patch);
         }
 
         return $collection;
@@ -82,6 +85,7 @@ class LockerTest extends Unit
             $patch->package = $package;
             $patch->description = $description;
             $patch->url = $url;
+            $patch->extra['provenance'] = 'root';
             $resolved->addPatch($patch);
         }
 
@@ -119,6 +123,9 @@ class LockerTest extends Unit
             'patch removed' => [[]],
             'description changed' => [[
                 ['drupal/foo', 'Renamed', 'patches/first.patch'],
+            ]],
+            'provenance changed' => [[
+                ['drupal/foo', 'First', 'patches/first.patch', 'dependency:some/profile'],
             ]],
             'url changed' => [[
                 ['drupal/foo', 'First', 'patches/other.patch'],
