@@ -22,7 +22,7 @@ class CorePatcherProviderTest extends Unit
 
         $patchers = $patcherProvider->getPatchers();
 
-        $this->assertCount(3, $patchers);
+        $this->assertCount(4, $patchers);
         $this->assertContainsOnlyInstancesOf(PatcherInterface::class, $patchers);
     }
 }
