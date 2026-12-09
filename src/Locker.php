@@ -67,6 +67,47 @@ class Locker
         return $expectedHash === $lock['_hash'];
     }
 
+    /**
+     * Whether the patch definitions in the lock match the given patches.
+     *
+     * Only the package, description and URL of each patch are compared. The sha256 and depth values are populated by
+     * downloading the patch, which is not possible before dependencies are installed, so they cannot be part of the
+     * comparison (and are the reason that isFresh() cannot be used here).
+     *
+     * @param PatchCollection $patchCollection
+     *   The patches currently defined in the project and its dependencies.
+     */
+    public function matchesDefinitions(PatchCollection $patchCollection): bool
+    {
+        try {
+            $lock = $this->getLockData();
+        } catch (LogicException $e) {
+            return false;
+        }
+
+        if (!isset($lock['patches'])) {
+            return false;
+        }
+
+        return self::getDefinitions(PatchCollection::fromJson($lock)) === self::getDefinitions($patchCollection);
+    }
+
+    /**
+     * Returns a sorted list of the definitions (package, description and URL) of every patch in a collection.
+     */
+    protected static function getDefinitions(PatchCollection $patchCollection): array
+    {
+        $definitions = [];
+        foreach ($patchCollection->getPatchedPackages() as $package) {
+            foreach ($patchCollection->getPatchesForPackage($package) as $patch) {
+                $definitions[] = implode("\n", [$package, $patch->description, $patch->url]);
+            }
+        }
+        sort($definitions);
+
+        return $definitions;
+    }
+
     public function getLockData(): array
     {
         if (!is_null($this->lockDataCache)) {

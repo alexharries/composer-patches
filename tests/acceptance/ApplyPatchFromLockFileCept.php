@@ -12,6 +12,7 @@ $I->wantTo('apply patches only from a lock file if present');
 $I->amInPath(codecept_data_dir('fixtures/apply-patch-from-lock-file'));
 $I->runComposerCommand('install', ['-vvv']);
 $I->canSeeFileFound('./vendor/cweagans/composer-patches-testrepo/src/OneMoreTest.php');
+$I->cantSeeInShellOutput('patches.lock.json is out of date');
 
 // Now that everything is installed, we'll change the patch, nuke the vendor dir, and check that the old patch from the
 // lock file is still used (rather than the new one from composer.json).
@@ -21,6 +22,9 @@ $I->runShellCommand('cp composer2.json composer.json');
 $I->runComposerCommand('install', ['-vvv']);
 $I->canSeeFileFound('./vendor/cweagans/composer-patches-testrepo/src/OneMoreTest.php');
 $I->cantSeeFileFound('./vendor/cweagans/composer-patches-testrepo/src/YetAnotherTest.php');
+
+// The lock file no longer matches composer.json, and the user should be told about it.
+$I->canSeeInShellOutput('patches.lock.json is out of date');
 
 // Reset composer.json so we don't accidentally commit the new version.
 $I->runShellCommand('mv composer_old.json composer.json');
