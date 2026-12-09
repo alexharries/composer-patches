@@ -29,7 +29,7 @@ class ComposerDownloader extends DownloaderBase
             mkdir($patches_dir);
         }
 
-        $downloader->copy($patch->url, $filename);
+        $downloader->copy($patch->sourcePath ?? $patch->url, $filename);
         $patch->localPath = $filename;
 
         $hash = hash_file('sha256', $filename);

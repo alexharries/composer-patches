@@ -132,7 +132,8 @@ class Locker
         } catch (ParsingException $e) {
             $isLocked = false;
         }
-        if (!$isLocked || $lock !== $this->getLockData()) {
+        // The patches in $lock are objects until they are encoded, so compare the encoded data with the stored data.
+        if (!$isLocked || JsonFile::parseJson(JsonFile::encode($lock)) !== $this->getLockData()) {
             if ($write) {
                 $this->lockFile->write($lock);
                 $this->lockDataCache = null;

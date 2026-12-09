@@ -1,0 +1,17 @@
+{
+  "name": "cweagans/local-dependency",
+  "description": "A package that ships patch files for another package, for use in cweagans/composer-patches acceptance tests.",
+  "type": "library",
+  "license": "BSD-3-Clause",
+  "version": "1.0.0",
+  "require": {
+    "cweagans/local-target": "^1.0"
+  },
+  "extra": {
+    "patches": {
+      "cweagans/local-target": {
+        "Add a class (patch file shipped in this package)": "patches/add-class.patch"
+      }
+    }
+  }
+}

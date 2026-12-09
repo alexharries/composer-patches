@@ -50,6 +50,12 @@ class Patch implements JsonSerializable
     public ?string $localPath;
 
     /**
+     * Where to read a local patch file from, when that differs from the URL as declared (for example, when the patch
+     * is a file inside the dependency that declared it). Not serialized: it is resolved on every run.
+     */
+    public ?string $sourcePath = null;
+
+    /**
      * Can be used as a place for other plugins to store data about a patch.
      *
      * This should be treated as an associative array and should contain only scalar values.

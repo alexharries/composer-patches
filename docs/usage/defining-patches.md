@@ -134,8 +134,10 @@ If you're defining patches in `patches.json` (or some other separate patches fil
 
 Packages required by your project can define patches as well. They can do so by defining patches in their root `composer.json` file. Defining patches in a separate `patches.json` in a dependency is currently unsupported.
 
-{{< callout title="Patch paths are always relative to the root of your project" >}}
-Patches defined by a dependency should always use a publicly accessible URL, rather than a local file path. Composer Patches _will not_ attempt to modify file paths so that the patch file can be found within the installed location of a dependency.
+{{< callout title="Local patch files in a dependency" >}}
+A dependency can ship its own patch files and declare them with a path relative to the dependency (for example `patches/fix.patch`). Composer Patches looks for the file in the installed dependency first, and then in the root of your project. Paths declared in your own `composer.json` are always relative to the root of your project.
+
+If the dependency has not been installed yet when the package it patches is installed, the patch is applied once all packages have been installed.
 {{< /callout >}}
 
 
