@@ -86,6 +86,12 @@ class Patches implements PluginInterface, EventSubscriberInterface, Capable
     protected JsonFile $lockFile;
 
     /**
+     * @var bool $staleLockChecked
+     *   Whether the lock file has already been compared with the current patch definitions during this run.
+     */
+    protected bool $staleLockChecked = false;
+
+    /**
      * Get the path to the current patches lock file.
      */
     public static function getPatchesLockFilePath(): string
@@ -231,6 +237,29 @@ class Patches implements PluginInterface, EventSubscriberInterface, Capable
         }
 
         $this->patchCollection = PatchCollection::fromJson($this->locker->getLockData());
+        $this->warnIfLockIsStale();
+    }
+
+    /**
+     * Warn if the lock file no longer matches the patches defined in the project or its dependencies.
+     *
+     * The lock file is never regenerated automatically: relocking is always an explicit step.
+     */
+    protected function warnIfLockIsStale(): void
+    {
+        if ($this->staleLockChecked) {
+            return;
+        }
+        $this->staleLockChecked = true;
+
+        if (!$this->locker->matchesDefinitions($this->resolvePatches())) {
+            $filename = pathinfo($this->getLockFile()->getPath(), \PATHINFO_BASENAME);
+            $this->io->write(
+                "<warning>$filename is out of date: the patches defined in composer.json, a patches file or a " .
+                "dependency differ from the locked patches. The locked patches will be used. Run " .
+                "`composer patches-relock` and `composer patches-repatch` to update.</warning>"
+            );
+        }
     }
 
     public function download(Patch $patch)
