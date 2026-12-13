@@ -1,0 +1,7 @@
+{
+  "name": "cweagans/local-target",
+  "description": "A package to patch, for use in cweagans/composer-patches acceptance tests.",
+  "type": "library",
+  "license": "BSD-3-Clause",
+  "version": "1.0.0"
+}

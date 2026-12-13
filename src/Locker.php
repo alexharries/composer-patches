@@ -71,9 +71,10 @@ class Locker
      * Whether the patch definitions in the lock match the given patches.
      *
      * Only the package, description, URL and provenance of each patch are compared (a patch that moves from the root
-     * package to a dependency has to be noticed). The sha256 and depth values are populated by downloading the patch,
-     * which is not possible before dependencies are installed, so they cannot be part of the comparison (and are
-     * the reason that isFresh() cannot be used here).
+     * package to a dependency has to be noticed, as local patch files are looked for in different places). The sha256
+     * and depth values are populated by
+     * downloading the patch, which is not possible before dependencies are installed, so they cannot be part of the
+     * comparison (and are the reason that isFresh() cannot be used here).
      *
      * @param PatchCollection $patchCollection
      *   The patches currently defined in the project and its dependencies.

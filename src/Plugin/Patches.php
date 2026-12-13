@@ -33,6 +33,7 @@ use cweagans\Composer\Capability\Resolver\CoreResolverProvider;
 use cweagans\Composer\Capability\Resolver\ResolverProvider;
 use cweagans\Composer\ConfigurablePlugin;
 use cweagans\Composer\Downloader;
+use cweagans\Composer\Downloader\Exception\PatchSourceMissingException;
 use cweagans\Composer\Event\PatchEvent;
 use cweagans\Composer\Event\PatchEvents;
 use cweagans\Composer\Locker;
@@ -92,6 +93,13 @@ class Patches implements PluginInterface, EventSubscriberInterface, Capable
      *   Whether the lock file has already been compared with the current patch definitions during this run.
      */
     protected bool $staleLockChecked = false;
+
+    /**
+     * @var array $deferredPatches
+     *   Patches whose source file was not available when their package was installed. Each item is an array of the
+     *   patch, the package name and the package's install path.
+     */
+    protected array $deferredPatches = [];
 
     /**
      * @var string[] $patchedPackages
@@ -196,7 +204,8 @@ class Patches implements PluginInterface, EventSubscriberInterface, Capable
             // @see: https://github.com/cweagans/composer-patches/pull/153
             PackageEvents::POST_PACKAGE_INSTALL => ['patchPackage', 10],
             PackageEvents::POST_PACKAGE_UPDATE => ['patchPackage', 10],
-            // The lock file is brought up to date once all packages have been installed or updated.
+            // Patches that could not be applied during the package events (because the file they live in had not been
+            // installed yet) are applied here, and the lock file is brought up to date.
             ScriptEvents::POST_INSTALL_CMD => ['postInstallOrUpdate', 10],
             ScriptEvents::POST_UPDATE_CMD => ['postInstallOrUpdate', 10],
         );
@@ -235,7 +244,13 @@ class Patches implements PluginInterface, EventSubscriberInterface, Capable
         $downloader = new Downloader($this->composer, $this->io, $this->getConfig('disable-downloaders'));
         foreach ($this->patchCollection->getPatchedPackages() as $package) {
             foreach ($this->patchCollection->getPatchesForPackage($package) as $patch) {
-                $this->download($patch);
+                try {
+                    $this->download($patch);
+                } catch (PatchSourceMissingException $e) {
+                    // The dependency that contains this patch file has not been installed yet. The patch is applied
+                    // (and its hash recorded) later in this run.
+                    $this->io->write("  - <info>{$e->getMessage()} It will be applied once it is installed.</info>");
+                }
                 $this->guessDepth($patch);
             }
         }
@@ -346,12 +361,71 @@ class Patches implements PluginInterface, EventSubscriberInterface, Capable
         return !preg_match('#^[a-z][a-z0-9+.-]*://#i', $url);
     }
 
+    /**
+     * Find the file to read a local patch from.
+     *
+     * A local patch declared by a dependency is looked for in that dependency first, and then in the project root
+     * (the only place it was looked for in previous versions). Local patches declared in the project itself are
+     * relative to the project root, as before.
+     *
+     * @throws PatchSourceMissingException
+     *   If the patch was declared by a dependency, and its file cannot be found yet.
+     */
+    protected function resolveSourcePath(Patch $patch): void
+    {
+        $patch->sourcePath = null;
+
+        $provenance = $patch->extra['provenance'] ?? '';
+        if (
+            !$this->isLocalPath($patch->url)
+            || str_starts_with($patch->url, '/')
+            || !str_starts_with($provenance, 'dependency:')
+        ) {
+            return;
+        }
+
+        $declaredBy = substr($provenance, strlen('dependency:'));
+        $candidates = [];
+        $installPath = $this->getInstallPath($declaredBy);
+        if (!is_null($installPath)) {
+            $candidates[] = rtrim($installPath, '/') . '/' . $patch->url;
+        }
+        $candidates[] = $patch->url;
+
+        foreach ($candidates as $candidate) {
+            if (is_file($candidate)) {
+                $patch->sourcePath = $candidate;
+                return;
+            }
+        }
+
+        throw new PatchSourceMissingException($patch->url, $declaredBy);
+    }
+
+    /**
+     * Returns where a package is (or will be) installed, if it is known.
+     */
+    protected function getInstallPath(string $packageName): ?string
+    {
+        $package = $this->composer->getRepositoryManager()->getLocalRepository()->findPackage($packageName, '*');
+        if (is_null($package) && $this->composer->getLocker()->isLocked()) {
+            $package = $this->composer->getLocker()->getLockedRepository(true)->findPackage($packageName, '*');
+        }
+        if (is_null($package)) {
+            return null;
+        }
+
+        return $this->composer->getInstallationManager()->getInstallPath($package);
+    }
+
     public function download(Patch $patch)
     {
         static $downloader;
         if (is_null($downloader)) {
             $downloader = new Downloader($this->composer, $this->io, $this->getConfig('disable-downloaders'));
         }
+
+        $this->resolveSourcePath($patch);
 
         // Local patch files are always re-read, so that editing one is picked up without relocking.
         if ($this->getConfig('sync-lock') && $this->isLocalPath($patch->url)) {
@@ -457,8 +531,15 @@ class Patches implements PluginInterface, EventSubscriberInterface, Capable
 
         $this->io->write("  - Patching <info>{$package->getName()}</info>");
 
+        $deferRemaining = false;
         foreach ($this->patchCollection->getPatchesForPackage($package->getName()) as $patch) {
             /** @var $patch Patch */
+
+            // Once one patch for a package is deferred, so are the rest, so that they are applied in order.
+            if ($deferRemaining) {
+                $this->deferredPatches[] = [$patch, $package->getName(), $install_path];
+                continue;
+            }
 
             // Download patch.
             $this->io->write(
@@ -469,7 +550,15 @@ class Patches implements PluginInterface, EventSubscriberInterface, Capable
 
             $this->io->write("      - Downloading patch <info>{$patch->url}</info>", true, IOInterface::DEBUG);
 
-            $this->download($patch);
+            try {
+                $this->download($patch);
+            } catch (PatchSourceMissingException $e) {
+                // The patch file is in a dependency that has not been installed yet. Wait until everything is.
+                $this->io->write("    - Deferring patch <info>{$patch->url}</info> until it is installed.");
+                $this->deferredPatches[] = [$patch, $package->getName(), $install_path];
+                $deferRemaining = true;
+                continue;
+            }
             $this->guessDepth($patch);
 
             // Apply patch.
@@ -490,9 +579,9 @@ class Patches implements PluginInterface, EventSubscriberInterface, Capable
     }
 
     /**
-     * Bring the lock file up to date, and warn about packages whose patches changed but were not reinstalled.
+     * Apply any deferred patches, and bring the lock file up to date.
      *
-     * Runs after all packages have been installed or updated.
+     * Runs after all packages have been installed or updated, so the patch files that dependencies provide exist.
      */
     public function postInstallOrUpdate(ScriptEvent $event)
     {
@@ -504,6 +593,14 @@ class Patches implements PluginInterface, EventSubscriberInterface, Capable
             }
             $this->loadLockedPatches();
         }
+
+        foreach ($this->deferredPatches as [$patch, $packageName, $installPath]) {
+            $this->io->write("  - Patching <info>$packageName</info> (<info>{$patch->url}</info>)");
+            $this->download($patch);
+            $this->guessDepth($patch);
+            $this->apply($patch, $installPath);
+        }
+        $this->deferredPatches = [];
 
         if (!$this->getConfig('sync-lock')) {
             return;
