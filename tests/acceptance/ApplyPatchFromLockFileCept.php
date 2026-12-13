@@ -8,7 +8,7 @@ use cweagans\Composer\Tests\AcceptanceTester;
 
 $I = new AcceptanceTester($scenario);
 
-$I->wantTo('apply patches only from a lock file if present');
+$I->wantTo('apply patches only from a lock file if present (when sync-lock is disabled)');
 $I->amInPath(codecept_data_dir('fixtures/apply-patch-from-lock-file'));
 $I->runComposerCommand('install', ['-vvv']);
 $I->canSeeFileFound('./vendor/cweagans/composer-patches-testrepo/src/OneMoreTest.php');

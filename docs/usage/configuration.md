@@ -70,6 +70,29 @@ Technically, this value can be a path to a file that is nested in a deeper direc
 
 ---
 
+### `sync-lock`
+
+```json
+{
+    [...],
+    "extra": {
+        "composer-patches": {
+            "sync-lock": false
+        }
+    }
+}
+```
+
+**Default value**: `true`
+
+By default, `patches.lock.json` is kept in step with the patches defined in your project and its dependencies. If the definitions change, the current ones are used, the integrity hashes of remote patches that have not changed are kept, and the lock file is rewritten at the end of `composer install` or `composer update`. Local patch files are re-read on every run, so editing one does not require relocking.
+
+If a package's patches changed but the package was not reinstalled, a warning tells you to run `composer patches-repatch`.
+
+Set `sync-lock` to `false` to use the lock file exactly as it is: changes to the patch definitions are ignored (with a warning) until you run `composer patches-relock`.
+
+---
+
 ### `default-patch-depth`
 
 ```json

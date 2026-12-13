@@ -21,6 +21,8 @@ use Composer\Package\PackageInterface;
 use Composer\Plugin\Capability\CommandProvider as CommandProviderCapability;
 use Composer\Plugin\Capable;
 use Composer\Plugin\PluginInterface;
+use Composer\Script\Event as ScriptEvent;
+use Composer\Script\ScriptEvents;
 use Composer\Util\ProcessExecutor;
 use cweagans\Composer\Capability\CommandProvider;
 use cweagans\Composer\Capability\Downloader\CoreDownloaderProvider;
@@ -92,6 +94,18 @@ class Patches implements PluginInterface, EventSubscriberInterface, Capable
     protected bool $staleLockChecked = false;
 
     /**
+     * @var string[] $patchedPackages
+     *   Packages that have been through patchPackage() during this run.
+     */
+    protected array $patchedPackages = [];
+
+    /**
+     * @var string[] $changedPackages
+     *   Packages whose patch definitions differ between the lock file and the current definitions.
+     */
+    protected array $changedPackages = [];
+
+    /**
      * Get the path to the current patches lock file.
      */
     public static function getPatchesLockFilePath(): string
@@ -156,6 +170,11 @@ class Patches implements PluginInterface, EventSubscriberInterface, Capable
                 'type' => 'list',
                 'default' => [],
             ],
+            // Keep the lock file in step with the patches defined in the project and its dependencies.
+            "sync-lock" => [
+                'type' => 'bool',
+                'default' => true,
+            ],
         ];
         $this->configure($this->composer->getPackage()->getExtra(), 'composer-patches');
     }
@@ -177,6 +196,9 @@ class Patches implements PluginInterface, EventSubscriberInterface, Capable
             // @see: https://github.com/cweagans/composer-patches/pull/153
             PackageEvents::POST_PACKAGE_INSTALL => ['patchPackage', 10],
             PackageEvents::POST_PACKAGE_UPDATE => ['patchPackage', 10],
+            // The lock file is brought up to date once all packages have been installed or updated.
+            ScriptEvents::POST_INSTALL_CMD => ['postInstallOrUpdate', 10],
+            ScriptEvents::POST_UPDATE_CMD => ['postInstallOrUpdate', 10],
         );
     }
 
@@ -237,29 +259,91 @@ class Patches implements PluginInterface, EventSubscriberInterface, Capable
         }
 
         $this->patchCollection = PatchCollection::fromJson($this->locker->getLockData());
-        $this->warnIfLockIsStale();
+        $this->checkLockIsCurrent();
     }
 
     /**
-     * Warn if the lock file no longer matches the patches defined in the project or its dependencies.
+     * Compare the lock file with the patches currently defined in the project and its dependencies.
      *
-     * The lock file is never regenerated automatically: relocking is always an explicit step.
+     * With the `sync-lock` option (the default) the current definitions are used, integrity hashes are carried over
+     * from the lock for remote patches, and the lock file is rewritten at the end of the run. Without it, the lock
+     * file wins, a warning is shown, and relocking is left to the user.
      */
-    protected function warnIfLockIsStale(): void
+    protected function checkLockIsCurrent(): void
     {
         if ($this->staleLockChecked) {
             return;
         }
         $this->staleLockChecked = true;
 
-        if (!$this->locker->matchesDefinitions($this->resolvePatches())) {
-            $filename = pathinfo($this->getLockFile()->getPath(), \PATHINFO_BASENAME);
+        $locked = $this->patchCollection;
+        $resolved = $this->resolvePatches();
+        $filename = pathinfo($this->getLockFile()->getPath(), \PATHINFO_BASENAME);
+
+        if ($this->locker->matchesDefinitions($resolved)) {
+            return;
+        }
+
+        $this->changedPackages = $this->getChangedPackages($locked, $resolved);
+
+        if (!$this->getConfig('sync-lock')) {
             $this->io->write(
                 "<warning>$filename is out of date: the patches defined in composer.json, a patches file or a " .
                 "dependency differ from the locked patches. The locked patches will be used. Run " .
                 "`composer patches-relock` and `composer patches-repatch` to update.</warning>"
             );
+            return;
         }
+
+        // Keep the integrity hash of remote patches that have not changed. Local patch files are not carried over,
+        // because they are re-read on every run.
+        foreach ($resolved->getPatchedPackages() as $package) {
+            foreach ($resolved->getPatchesForPackage($package) as $patch) {
+                foreach ($locked->getPatchesForPackage($package) as $lockedPatch) {
+                    if (
+                        !$this->isLocalPath($patch->url)
+                        && $lockedPatch->url === $patch->url
+                        && $lockedPatch->description === $patch->description
+                    ) {
+                        $patch->sha256 = $lockedPatch->sha256 ?? null;
+                        $patch->depth = $lockedPatch->depth ?? null;
+                    }
+                }
+            }
+        }
+
+        $this->patchCollection = $resolved;
+        $this->io->write("  - <info>$filename differs from the defined patches and will be updated.</info>");
+    }
+
+    /**
+     * Returns the packages whose patch definitions differ between two collections.
+     */
+    protected function getChangedPackages(PatchCollection $locked, PatchCollection $resolved): array
+    {
+        $definitions = function (PatchCollection $collection, string $package): array {
+            $definitions = array_map(
+                fn (Patch $patch) => $patch->description . "\n" . $patch->url,
+                $collection->getPatchesForPackage($package)
+            );
+            sort($definitions);
+            return $definitions;
+        };
+
+        $packages = array_unique(array_merge($locked->getPatchedPackages(), $resolved->getPatchedPackages()));
+
+        return array_values(array_filter(
+            $packages,
+            fn (string $package) => $definitions($locked, $package) !== $definitions($resolved, $package)
+        ));
+    }
+
+    /**
+     * Whether a patch URL is a path to a local file, rather than a remote URL.
+     */
+    protected function isLocalPath(string $url): bool
+    {
+        return !preg_match('#^[a-z][a-z0-9+.-]*://#i', $url);
     }
 
     public function download(Patch $patch)
@@ -267,6 +351,12 @@ class Patches implements PluginInterface, EventSubscriberInterface, Capable
         static $downloader;
         if (is_null($downloader)) {
             $downloader = new Downloader($this->composer, $this->io, $this->getConfig('disable-downloaders'));
+        }
+
+        // Local patch files are always re-read, so that editing one is picked up without relocking.
+        if ($this->getConfig('sync-lock') && $this->isLocalPath($patch->url)) {
+            $patch->sha256 = null;
+            $patch->localPath = null;
         }
 
         $this->composer->getEventDispatcher()->dispatch(
@@ -349,6 +439,8 @@ class Patches implements PluginInterface, EventSubscriberInterface, Capable
             return;
         }
 
+        $this->patchedPackages[] = $package->getName();
+
         // If there aren't any patches, there's nothing to do.
         if (empty($this->patchCollection->getPatchesForPackage($package->getName()))) {
             $this->io->write(
@@ -395,6 +487,47 @@ class Patches implements PluginInterface, EventSubscriberInterface, Capable
             true,
             IOInterface::DEBUG
         );
+    }
+
+    /**
+     * Bring the lock file up to date, and warn about packages whose patches changed but were not reinstalled.
+     *
+     * Runs after all packages have been installed or updated.
+     */
+    public function postInstallOrUpdate(ScriptEvent $event)
+    {
+        if (!isset($this->patchCollection)) {
+            // No package was installed or updated, so no patches were loaded. Load them if there is a lock file, so
+            // that a lock file that is out of date is noticed and updated.
+            if (!$this->locker->isLocked()) {
+                return;
+            }
+            $this->loadLockedPatches();
+        }
+
+        if (!$this->getConfig('sync-lock')) {
+            return;
+        }
+
+        // Patches that changed for a package that was not reinstalled have not been applied to it.
+        $localRepository = $this->composer->getRepositoryManager()->getLocalRepository();
+        foreach (array_diff($this->changedPackages, $this->patchedPackages) as $packageName) {
+            if ($localRepository->findPackage($packageName, '*')) {
+                $this->io->write(
+                    "<warning>The patches for $packageName changed, but it was not reinstalled, so the change has " .
+                    "not been applied. Run `composer patches-repatch` to apply it.</warning>"
+                );
+            }
+        }
+
+        try {
+            if ($this->locker->setLockData($this->patchCollection)) {
+                $filename = pathinfo($this->getLockFile()->getPath(), \PATHINFO_BASENAME);
+                $this->io->write("  - <info>Updated $filename.</info>");
+            }
+        } catch (\Throwable $e) {
+            $this->io->writeError("<warning>Unable to update the patches lock file: {$e->getMessage()}</warning>");
+        }
     }
 
     /**
