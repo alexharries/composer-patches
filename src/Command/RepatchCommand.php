@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace cweagans\Composer\Command;
 
 use Composer\DependencyResolver\Operation\UninstallOperation;
+use Symfony\Component\Console\Application;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -56,9 +57,17 @@ class RepatchCommand extends PatchesCommandBase
 
         $input = new ArrayInput(['command' => 'install']);
         $application = $this->getApplication();
-        $application->setAutoExit(false);
-        $application->run($input, $output);
 
-        return 0;
+        // Running a nested command needs auto-exit off. Put it back afterwards: with it left off, Composer ignores the
+        // exit code returned from here, and a patch that does not apply would be reported as success.
+        $autoExit = new \ReflectionProperty(Application::class, 'autoExit');
+        $autoExit->setAccessible(true);
+        $originalAutoExit = $autoExit->getValue($application);
+        $application->setAutoExit(false);
+        try {
+            return $application->run($input, $output);
+        } finally {
+            $application->setAutoExit($originalAutoExit);
+        }
     }
 }
