@@ -10,6 +10,7 @@ namespace cweagans\Composer\Plugin;
 use Composer\Composer;
 use Composer\DependencyResolver\Operation\InstallOperation;
 use Composer\DependencyResolver\Operation\OperationInterface;
+use Composer\DependencyResolver\Operation\UninstallOperation;
 use Composer\DependencyResolver\Operation\UpdateOperation;
 use Composer\EventDispatcher\EventDispatcher;
 use Composer\EventDispatcher\EventSubscriberInterface;
@@ -531,6 +532,30 @@ class Patches implements PluginInterface, EventSubscriberInterface, Capable
 
         $this->io->write("  - Patching <info>{$package->getName()}</info>");
 
+        try {
+            $this->applyPackagePatches($package, $install_path);
+        } catch (\Throwable $e) {
+            $this->rollBackPackage($package->getName(), $event->isDevMode());
+            throw $e;
+        }
+
+        $this->io->write(
+            "  - All patches for <info>{$package->getName()}</info> have been applied.",
+            true,
+            IOInterface::DEBUG
+        );
+    }
+
+    /**
+     * Download and apply each of a package's patches, deferring those whose files are not available yet.
+     *
+     * @param PackageInterface $package
+     *   The package that was just installed or updated.
+     * @param string $install_path
+     *   Where the package was installed.
+     */
+    protected function applyPackagePatches(PackageInterface $package, string $install_path): void
+    {
         $deferRemaining = false;
         foreach ($this->patchCollection->getPatchesForPackage($package->getName()) as $patch) {
             /** @var $patch Patch */
@@ -570,12 +595,45 @@ class Patches implements PluginInterface, EventSubscriberInterface, Capable
 
             $this->apply($patch, $install_path);
         }
+    }
 
-        $this->io->write(
-            "  - All patches for <info>{$package->getName()}</info> have been applied.",
-            true,
-            IOInterface::DEBUG
-        );
+    /**
+     * Uninstall a package whose patches could not all be applied.
+     *
+     * By the time a patch fails, Composer has already extracted the package and recorded it as installed. Left like
+     * that, the next `composer install` finds nothing to do, exits successfully, and leaves the package unpatched.
+     * Removing it means the next run installs it again and retries the patches.
+     *
+     * @param string $packageName
+     *   The name of the package.
+     * @param bool $devMode
+     *   Whether dev dependencies are being installed, for writing the installed packages file.
+     */
+    protected function rollBackPackage(string $packageName, bool $devMode): void
+    {
+        try {
+            $installationManager = $this->composer->getInstallationManager();
+            $localRepository = $this->composer->getRepositoryManager()->getLocalRepository();
+            $package = $localRepository->findPackage($packageName, '*');
+            if (!$package) {
+                return;
+            }
+
+            $this->io->writeError(
+                "<warning>A patch for $packageName failed, so the package is being removed. Fix the patch and run " .
+                "`composer install` again to reinstall and patch it.</warning>"
+            );
+            $promise = $installationManager->uninstall($localRepository, new UninstallOperation($package));
+            if ($promise) {
+                $this->composer->getLoop()->wait([$promise]);
+            }
+            $localRepository->write($devMode, $installationManager);
+        } catch (\Throwable $e) {
+            $this->io->writeError(
+                "<warning>Unable to remove $packageName after a failed patch: {$e->getMessage()}. Run " .
+                "`composer patches-repatch` once the patch is fixed.</warning>"
+            );
+        }
     }
 
     /**
@@ -594,13 +652,19 @@ class Patches implements PluginInterface, EventSubscriberInterface, Capable
             $this->loadLockedPatches();
         }
 
-        foreach ($this->deferredPatches as [$patch, $packageName, $installPath]) {
-            $this->io->write("  - Patching <info>$packageName</info> (<info>{$patch->url}</info>)");
-            $this->download($patch);
-            $this->guessDepth($patch);
-            $this->apply($patch, $installPath);
-        }
+        $deferredPatches = $this->deferredPatches;
         $this->deferredPatches = [];
+        foreach ($deferredPatches as [$patch, $packageName, $installPath]) {
+            $this->io->write("  - Patching <info>$packageName</info> (<info>{$patch->url}</info>)");
+            try {
+                $this->download($patch);
+                $this->guessDepth($patch);
+                $this->apply($patch, $installPath);
+            } catch (\Throwable $e) {
+                $this->rollBackPackage($packageName, $event->isDevMode());
+                throw $e;
+            }
+        }
 
         if (!$this->getConfig('sync-lock')) {
             return;

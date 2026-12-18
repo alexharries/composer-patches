@@ -1,0 +1,10 @@
+diff --git a/src/Existing.php b/src/Existing.php
+--- a/src/Existing.php
++++ b/src/Existing.php
+@@ -1,5 +1,5 @@
+ <?php
+ 
+ namespace Cweagans\LocalTarget;
+ 
+-class ThisLineIsNotInTheFile
++class Changed
